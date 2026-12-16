@@ -43,10 +43,14 @@ jobs:
       - name: Extract version
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "${{ inputs.tag }}"
-          } else { "${{ github.ref_name }}" }
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_TAG
+          } else { $env:REF_NAME }
           $v = $tag.TrimStart('v')
           echo "version=$v" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
@@ -81,7 +85,7 @@ jobs:
       - name: Build & test
         run: |
           dotnet build ElliePdf.slnx -c Release -p:Platform=x64 --no-restore
-          dotnet test ElliePdf.Tests/ElliePdf.Tests.csproj -c Release -p:Platform=x64 --no-build
+          dotnet test ElliePdf.Tests/ElliePdf.Tests.csproj -c Release --no-build
 
       - name: Publish x64
         run: >

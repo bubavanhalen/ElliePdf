@@ -52,4 +52,4 @@ jobs:
         run: dotnet build ElliePdf.slnx -c Release -p:Platform=x64 --no-restore
 
       - name: Test
-        run: dotnet test ElliePdf.Tests/ElliePdf.Tests.csproj -c Release -p:Platform=x64 --no-build
+        run: dotnet test ElliePdf.Tests/ElliePdf.Tests.csproj -c Release --no-build
