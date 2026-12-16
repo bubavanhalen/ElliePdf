@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elliepdf-release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build-x64:
+    name: Build & package (win-x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Extract version
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_TAG
+          } else { $env:REF_NAME }
+          $v = $tag.TrimStart('v')
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Patch version in csproj
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $csproj = Get-Content ElliePdf.csproj -Raw
+          if ($csproj -match '<Version>') {
+            $csproj = $csproj -replace '<Version>[^<]*</Version>', "<Version>$v</Version>"
+          } else {
+            $csproj = ([regex]'</PropertyGroup>').Replace($csproj, "  <Version>$v</Version>`n  </PropertyGroup>", 1)
+          }
+          Set-Content ElliePdf.csproj $csproj
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'ElliePdf.slnx') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Restore
+        run: dotnet restore ElliePdf.slnx
+
+      - name: Build & test
+        run: |
+          dotnet build ElliePdf.slnx -c Release -p:Platform=x64 --no-restore
+          dotnet test ElliePdf.Tests/ElliePdf.Tests.csproj -c Release --no-build
+
+      - name: Publish x64
+        run: >
+          dotnet publish ElliePdf.csproj
+          -c Release
+          -p:Platform=x64
+          -p:PublishSingleFile=true
+          --self-contained true
+          -r win-x64
+          -o publish/x64
+
+      - name: Zip x64
+        shell: pwsh
+        run: Compress-Archive -Path publish/x64/* -DestinationPath ElliePdf-${{ steps.version.outputs.version }}-win-x64.zip
+
+      - name: Upload x64 package
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-x64
+          path: ElliePdf-${{ steps.version.outputs.version }}-win-x64.zip
+          retention-days: 7
+
+  create-release:
+    name: Create GitHub Release
+    # ARM64 is intentionally omitted: ElliePdf.csproj only bundles pdfium_x64.dll;
+    # there is no pdfium_arm64.dll in the PDFium.WindowsV2 package.
+    needs: [build-x64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: win-x64
+          path: artifacts/win-x64
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build-x64.outputs.tag }}
+          name: ElliePdf ${{ needs.build-x64.outputs.version }}
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.build-x64.outputs.version, '-') }}
+          files: |
+            artifacts/win-x64/*.zip
